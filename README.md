@@ -4,11 +4,74 @@
 
 ## Setup
 
+`audimux.py` needs the programs below, but no python packages. The ones needed by a command are checked when it starts.
+
+| Program | Version | Used for |
+|---|---|---|
+| python3 | 3.9 or later | running the script |
+| ffmpeg, ffprobe | 6.0 or later, with libx264 | converting the videos |
+| rsgain | 3.4 or later | measuring the loudness |
+| yt-dlp | as new as possible | only for downloading videos |
+
+### macOS
+
+With [Homebrew](https://brew.sh):
+
     brew install ffmpeg rsgain yt-dlp
 
-- `audimux.py` needs python3, ffmpeg, ffprobe and rsgain, but no python packages.
-  The binaries needed by a command are checked when it starts.
-- yt-dlp is only for downloading videos.
+### Windows
+
+Windows 10 or later, with [Scoop](https://scoop.sh). In PowerShell:
+
+```powershell
+# install Scoop, skip this if you have it
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+
+scoop install git
+scoop bucket add extras
+scoop install python ffmpeg yt-dlp extras/rsgain
+```
+
+- Start the script with `python`, e.g., `python audimux.py mux` instead of `./audimux.py mux`.
+- If Chinese, Japanese or Korean names cause an error or are not shown correctly, run `$env:PYTHONUTF8=1` first.
+- Windows does not allow `< > : " / \ | ? *` in file names. Replace them, e.g., with the full-width `：` and `？`.
+
+### Linux
+
+Debian 13, Ubuntu 24.04, or later:
+
+```sh
+sudo apt install python3 ffmpeg rsgain pipx
+pipx ensurepath          # then open a new terminal
+pipx install yt-dlp      # newer than the one of apt, update it with "pipx upgrade yt-dlp"
+```
+
+Fedora (its own ffmpeg package has no libx264, so the one of [RPM Fusion](https://rpmfusion.org) is needed):
+
+```sh
+sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install --allowerasing ffmpeg
+sudo dnf install python3 rsgain yt-dlp
+```
+
+Arch Linux (rsgain is in the AUR, here installed with `yay`):
+
+```sh
+sudo pacman -S python ffmpeg yt-dlp
+yay -S rsgain
+```
+
+Ubuntu 22.04 and Debian 12 are too old: their ffmpeg is older than 6.0.
+
+### Check the installation
+
+    ffmpeg -version
+    rsgain --version
+    ./audimux.py scan
+
+`scan` changes nothing. If a program is missing, does not work, or ffmpeg is too old, the script says so and quits
+before doing anything.
 
 ## File names
 

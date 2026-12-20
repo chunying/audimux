@@ -49,6 +49,9 @@ TAG_LUFS = -18
 
 OUT_FPS = 23.98         # frame rate of all transcoded videos
 
+# the limiter and the loudness measurement use options that older versions do not have
+MIN_FFMPEG = (6, 0)
+
 VIDEO_EXTS = ('.mp4', '.mkv', '.webm')
 AUDIO_EXTS = {'aac': '.m4a', 'opus': '.opus'}   # codec -> raw_audio extension
 
@@ -58,24 +61,41 @@ def run(cmd):
         raise RuntimeError('{}\n{}'.format(cmd, r.stderr.decode('utf-8', 'replace')))
     return r.stdout
 
+# return how to install (or reinstall) a program on this system
+def install_hint(name, again=False):
+    pkg = 'rsgain' if name == 'rsgain' else 'ffmpeg'    # ffprobe is part of ffmpeg
+    if sys.platform == 'darwin': return 'try "brew {} {}"'.format('reinstall' if again else 'install', pkg)
+    if sys.platform == 'win32':
+        if again: return f'try "scoop uninstall {pkg}", then "scoop install {SCOOP[pkg]}"'
+        return f'try "scoop install {SCOOP[pkg]}"'
+    return 'see "Setup" in README.md'                   # depends on the linux distribution
+
+SCOOP = {'ffmpeg': 'ffmpeg', 'rsgain': 'extras/rsgain'}
+
 # make sure the required binaries are installed and working, otherwise quit with a hint
 def check_requirements(names):
-    tools = [('ffmpeg', 'ffmpeg', ['-hide_banner', '-encoders']),   # (binary, brew package, test args)
-             ('ffprobe', 'ffmpeg', ['-version']),
-             ('rsgain', 'rsgain', ['--version'])]
-    tools = [t for t in tools if t[0] in names]
+    tools = [('ffmpeg', ['-hide_banner', '-encoders']),     # (binary, test args)
+             ('ffprobe', ['-version']),
+             ('rsgain', ['--version'])]
     errors = []
-    for name, pkg, args in tools:
+    for name, args in tools:
+        if name not in names: continue
         if shutil.which(name) is None:
-            errors.append(f'{name}: not found, try "brew install {pkg}"')
+            errors.append(f'{name}: not found, {install_hint(name)}')
             continue
         try:
             out = run([name] + args).decode('utf-8', 'replace')
+            version = run([name, '-version']).decode('utf-8', 'replace') if name == 'ffmpeg' else ''
         except (RuntimeError, OSError):
-            errors.append(f'{name}: installed but cannot be executed, try "brew reinstall {pkg}"')
+            errors.append(f'{name}: installed but cannot be executed, {install_hint(name, True)}')
             continue
-        if name == 'ffmpeg' and 'libx264' not in out:
-            errors.append('ffmpeg: built without the libx264 encoder, try "brew reinstall ffmpeg"')
+        if name != 'ffmpeg': continue
+        # e.g., "ffmpeg version 6.1.1-3ubuntu5" or "n7.1"; development builds without a number are accepted
+        m = re.match(r'ffmpeg version n?(\d+)\.(\d+)', version)
+        if m and (int(m.group(1)), int(m.group(2))) < MIN_FFMPEG:
+            errors.append('ffmpeg: version {}.{} is too old, {}.{} or later is needed, see "Setup" in README.md'.format(*m.groups(), *MIN_FFMPEG))
+        if 'libx264' not in out:
+            errors.append(f'ffmpeg: built without the libx264 encoder, {install_hint(name, True)}')
     if not errors: return
     print('requirement check failed:', file=sys.stderr)
     for e in errors: print('  -', e, file=sys.stderr)
