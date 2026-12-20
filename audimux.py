@@ -63,20 +63,21 @@ def run(cmd):
 
 # return how to install (or reinstall) a program on this system
 def install_hint(name, again=False):
-    pkg = 'rsgain' if name == 'rsgain' else 'ffmpeg'    # ffprobe is part of ffmpeg
+    pkg = 'ffmpeg' if name == 'ffprobe' else name       # ffprobe is part of ffmpeg
     if sys.platform == 'darwin': return 'try "brew {} {}"'.format('reinstall' if again else 'install', pkg)
     if sys.platform == 'win32':
         if again: return f'try "scoop uninstall {pkg}", then "scoop install {SCOOP[pkg]}"'
         return f'try "scoop install {SCOOP[pkg]}"'
     return 'see "Setup" in README.md'                   # depends on the linux distribution
 
-SCOOP = {'ffmpeg': 'ffmpeg', 'rsgain': 'extras/rsgain'}
+SCOOP = {'ffmpeg': 'ffmpeg', 'rsgain': 'extras/rsgain', 'yt-dlp': 'yt-dlp deno'}
 
 # make sure the required binaries are installed and working, otherwise quit with a hint
 def check_requirements(names):
     tools = [('ffmpeg', ['-hide_banner', '-encoders']),     # (binary, test args)
              ('ffprobe', ['-version']),
-             ('rsgain', ['--version'])]
+             ('rsgain', ['--version']),
+             ('yt-dlp', ['--version'])]
     errors = []
     for name, args in tools:
         if name not in names: continue
@@ -446,6 +447,8 @@ def scan(opt):
 # a youtube code has 11 characters, yt-dlp puts it in []
 YT_CODE = r'(\[[A-Za-z0-9_-]{11}\]|[A-Za-z0-9_-]{11})'
 
+ALBUM = 'albumTitle'    # used by "download" if the album is unknown, to be replaced by the user
+
 # return the problems of a source name, the format is singer_title_album(NNNN)_youtubeCode
 def name_problems(stem):
     z = norm(stem).split('_', 3)    # the code may contain "_"
@@ -456,6 +459,7 @@ def name_problems(stem):
         if re.search('_' + YT_CODE + '$', z[3]): r.append('more than 4 parts separated by "_"')
         else: r.append('no valid youtube code (11 characters) at the end')
     if len(z) > 2:
+        if z[2].startswith(ALBUM): r.append(f'"{ALBUM}" not replaced by the album')
         if re.search(r'\S\s+\([0-9]{4}\)$', z[2]): r.append('space before (NNNN)')
         elif re.search(r'\D(19|20)[0-9]{2}$', z[2]): r.append('year without parentheses, should be (NNNN)')
         elif not re.search(r'\S\([0-9]{4}\)$', z[2]): r.append('no year (NNNN) after the album')
@@ -758,6 +762,91 @@ def cmd_mux(opt):
     print(f'# {done} created, {removed} removed, {len(failed)} failed')
     return failed
 
+# return a part of a filename: no "_", and no characters that are not allowed on windows or FAT
+def clean(text):
+    text = norm(text).translate(str.maketrans('_<>:"/\\|?*', ' ＜＞：＂／＼｜？＊'))
+    text = ''.join(c for c in text if unicodedata.category(c) != 'Cc')
+    return re.sub(r'\s+', ' ', text).strip(' .')
+
+# shorten a string to at most n bytes in utf-8
+def shorten(text, n):
+    return text.encode('utf-8')[:n].decode('utf-8', 'ignore').strip()
+
+# suggest a source name singer_title_album(NNNN)_youtubeCode from the information of yt-dlp.
+# most music videos have no singer, title and album fields, so these are guessed from the video title
+def suggest_name(info):
+    artist = ', '.join(info.get('artists') or []) or info.get('artist')
+    title = info.get('track')
+    if not (artist and title):
+        text = info.get('title') or ''
+        # remove, e.g., "(Official Music Video)", "[MV]" and "Official Video"
+        text = re.sub(r'[(\[【（][^()\[\]【】（）]*(official|\bMV\b|官方|lyric)[^()\[\]【】（）]*[)\]】）]', ' ', text, flags=re.I)
+        text = re.sub(r'\bofficial\s+(music\s+)?(video|MV)\b', ' ', text, flags=re.I).strip()
+        m = re.match(r'(.+?)\s*[《「](.+?)[》」]', text) or re.match(r'(.+?)\s+[-–—]\s+(.+)', text)
+        channel = re.sub(r' - Topic$', '', info.get('channel') or info.get('uploader') or '')
+        artist, title = m.groups() if m else (artist or channel, title or text)
+    year = str(info.get('release_year') or '')
+    parts = [shorten(clean(x or ''), n) or 'unknown' for x, n in ((artist, 60), (title, 100), (info.get('album') or ALBUM, 50))]
+    return '{}_{}_{}({})_{}'.format(*parts, year if re.fullmatch('[0-9]{4}', year) else 'NNNN', info['id'])
+
+# return the videos whose name contains a youtube code
+def find_code(code, folders):
+    r = []
+    for d in folders:
+        if not os.path.isdir(d): continue
+        for f in scandir(d):
+            stem = os.path.splitext(os.path.basename(f))[0]
+            if stem.endswith(('_' + code, f'[{code}]')): r.append(f)
+    return r
+
+# download videos by yt-dlp, the names have to be checked by the user before moving them to the video dir
+def cmd_download(opt):
+    done, skipped, failed = [], 0, []
+    # best quality, but only the audio formats that can be put in raw_audio
+    select = ['-f', 'bv+ba[acodec~="^(opus|mp4a)"]/b']
+    if opt.quality: select += ['-S', f'res:{opt.quality}']
+    os.makedirs(opt.downloads, exist_ok=True)
+    for url in opt.urls:
+        if re.fullmatch('[A-Za-z0-9_-]{11}', url): url = 'https://www.youtube.com/watch?v=' + url
+        print(f'[info] {url}', flush=True)
+        try:
+            # a playlist is refused: the list is not expanded, and "video in a playlist" links mean the video
+            info = json.loads(run(['yt-dlp', '--no-warnings', '--no-playlist', '--flat-playlist', '-I', '1', '-J', '--', url]))
+            if info.get('_type', 'video') != 'video' or info.get('extractor_key') != 'Youtube':
+                raise RuntimeError('not a link of a youtube video')
+            if info.get('is_live') or info.get('live_status') == 'is_upcoming':
+                raise RuntimeError('the video is live or not available yet')
+            old = find_code(info['id'], (opt.video, opt.downloads))
+            if old and not opt.force:
+                print(f'already downloaded, skipped: {old[0]}')
+                skipped += 1
+                continue
+            base = os.path.join(opt.downloads, suggest_name(info))
+            # "%" is special in -o. The output of yt-dlp is not captured, to show its progress
+            cmd = ['yt-dlp', '--no-playlist', '--no-mtime'] + select + ['-o', base.replace('%', '%%') + '.%(ext)s']
+            if opt.force: cmd.append('--force-overwrites')
+            if subprocess.run(cmd + ['--', info['webpage_url']], stdin=subprocess.DEVNULL).returncode != 0:
+                raise RuntimeError('yt-dlp failed, see the messages above')
+            new = [base + e for e in VIDEO_EXTS if os.path.exists(base + e)]
+            if not new: raise RuntimeError(f'the downloaded file is not one of {", ".join(VIDEO_EXTS)}')
+            done += new
+        except (RuntimeError, ValueError, KeyError) as e:
+            msg = str(e)
+            if msg.startswith("['yt-dlp'"): msg = msg.partition('\n')[2].strip()   # without the command
+            print(f'*** FAILED {url}: {msg}')
+            failed.append(url)
+    print(f'\n# {len(done)} downloaded, {skipped} skipped, {len(failed)} failed')
+    if failed: print('# if youtube videos keep failing, update yt-dlp first')
+    for f in done: print(f'    {f}')
+    if done: print(f'check the names (singer_title_album(NNNN)_youtubeCode), and move the files to {opt.video}')
+    return failed
+
+# argument type of --quality
+def quality(text):
+    m = re.fullmatch('([1-9][0-9]{2,3})p?', text)
+    if not m: raise argparse.ArgumentTypeError('must be a height, e.g., 720')
+    return int(m.group(1))
+
 # argument type of --loudness
 def loudness(text):
     try:
@@ -794,6 +883,13 @@ def main():
 
     loud_p = command('loudness', cmd_loudness, ['ffmpeg'], 'measure the loudness of video or audio files, without changing them')
     loud_p.add_argument('paths', metavar='PATH', nargs='*', default=['audi'], help='files or directories to measure (default: audi)')
+
+    down_p = command('download', cmd_download, ['yt-dlp', 'ffmpeg'], 'download youtube videos by yt-dlp, in the highest quality, with a suggested name')
+    down_p.add_argument('urls', metavar='URL', nargs='+', help='link (in quotes) or code of a youtube video')
+    down_p.add_argument('--quality', metavar='HEIGHT', type=quality, help='download at most this height, e.g., 720 (default: the highest available)')
+    down_p.add_argument('--downloads', metavar='DIR', default='downloads', help='where to put the files (default: downloads)')
+    down_p.add_argument('--video', metavar='DIR', help='source dir, videos already in it are skipped (default: youtube)')
+    down_p.add_argument('--force', action='store_true', help='download again even if the video exists')
 
     for p in (scan_p, mux_p, del_p, check_p):
         p.add_argument('--video', metavar='DIR', help='source video dir (default: youtube)')

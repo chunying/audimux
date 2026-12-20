@@ -11,7 +11,7 @@
 | python3 | 3.9 or later | running the script |
 | ffmpeg, ffprobe | 6.0 or later, with libx264 | converting the videos |
 | rsgain | 3.4 or later | measuring the loudness |
-| yt-dlp | as new as possible | only for downloading videos |
+| yt-dlp, deno | as new as possible | optional, only for the `download` command; yt-dlp needs deno for youtube |
 
 ### macOS
 
@@ -30,7 +30,7 @@ Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
 
 scoop install git
 scoop bucket add extras
-scoop install python ffmpeg yt-dlp extras/rsgain
+scoop install python ffmpeg yt-dlp deno extras/rsgain
 ```
 
 - Start the script with `python`, e.g., `python audimux.py mux` instead of `./audimux.py mux`.
@@ -43,8 +43,8 @@ Debian 13, Ubuntu 24.04, or later:
 
 ```sh
 sudo apt install python3 ffmpeg rsgain pipx
-pipx ensurepath          # then open a new terminal
-pipx install yt-dlp      # newer than the one of apt, update it with "pipx upgrade yt-dlp"
+pipx ensurepath                             # then open a new terminal
+pipx install "yt-dlp[default,deno]"         # newer than the one of apt, update it with "pipx upgrade yt-dlp"
 ```
 
 Fedora (its own ffmpeg package has no libx264, so the one of [RPM Fusion](https://rpmfusion.org) is needed):
@@ -52,13 +52,15 @@ Fedora (its own ffmpeg package has no libx264, so the one of [RPM Fusion](https:
 ```sh
 sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
 sudo dnf install --allowerasing ffmpeg
-sudo dnf install python3 rsgain yt-dlp
+sudo dnf install python3 rsgain pipx
+pipx ensurepath                             # then open a new terminal
+pipx install "yt-dlp[default,deno]"
 ```
 
 Arch Linux (rsgain is in the AUR, here installed with `yay`):
 
 ```sh
-sudo pacman -S python ffmpeg yt-dlp
+sudo pacman -S python ffmpeg yt-dlp deno
 yay -S rsgain
 ```
 
@@ -95,6 +97,7 @@ For example:
 ## Directories
 
 - `youtube` - the videos downloaded from youtube, and renamed. Never changed by the script.
+- `downloads` - new videos from the `download` command, until you move them to `youtube`
 - `raw_audio` - the audio extracted from `youtube`, with replaygain tags added
 - `audi` - the output videos, to be copied to the car
 
@@ -103,8 +106,9 @@ and `audi` are listed for deletion in the next run.
 
 ## Usage
 
-1. Download a video with `yt-dlp 'youtube-URL'`, rename it as above, and place it in `youtube`.
-2. Run `./audimux.py mux`. It will
+1. Run `./audimux.py download 'youtube-URL'` to download a video to `downloads`.
+2. Check its name, correct it as above, and move it to `youtube`.
+3. Run `./audimux.py mux`. It will
     1. check names and tags, and ask before renaming files or updating tags
     2. scan `youtube` and show a summary
     3. ask before deleting files in `audi` and `raw_audio` that have no source in `youtube`
@@ -116,6 +120,7 @@ so the script can be stopped and run again.
 
 Commands (usage is shown if no command is given):
 
+    ./audimux.py download URL...   download youtube videos to downloads, with a suggested name
     ./audimux.py list [DIR]   show video and audio info of the files in DIR (default: youtube)
     ./audimux.py loudness [PATH]   measure the loudness of files or directories (default: audi)
     ./audimux.py scan         only show what would be done, nothing is changed
@@ -126,8 +131,23 @@ Commands (usage is shown if no command is given):
     ./audimux.py delete       only delete files in audi and raw_audio that have no source (asks first)
     ./audimux.py rsgain       only add replaygain tags to files in raw_audio without them (asks first)
 
+`download` accepts one or more links or 11-character codes. Put links in quotes, the shell treats `?` and `&` as special:
+
+    ./audimux.py download 'https://www.youtube.com/watch?v=8MG--WuNW1Y'
+    ./audimux.py download --quality 720 8MG--WuNW1Y     # at most 720p, the default is the highest available
+
+- The suggested name ends with the youtube code. The singer and title are guessed from the title of the video, so
+  always check them. If youtube does not provide the album or year, `albumTitle` or `(NNNN)` is used: replace it.
+- Videos whose code is already in a name in `youtube` or `downloads` are skipped, use `--force` to download them again.
+- Playlists are not downloaded. For a video in a playlist, only the video is.
+- If downloading stops working, update yt-dlp first.
+- Only download videos that you have the right to use.
+
+This command is optional, and the only one that needs yt-dlp. Videos downloaded by any other tool work as well: name them
+as described above, and place them in `youtube`.
+
 `check` lists the names in `youtube` that are not in the format above: wrong number of parts, no valid
-youtube code (11 characters, with or without []), no year, or a year not written as (NNNN).
+youtube code (11 characters, with or without []), `albumTitle` not replaced, no year, or a year not written as (NNNN).
 These are only warnings, such videos are still converted. `scan` and `mux` only show the number of them.
 
 To add, change or remove the year of a song, rename only the file in `youtube`, then run `check` or `mux`:
@@ -147,11 +167,14 @@ Options are placed after the command, see `./audimux.py COMMAND -h`:
     --only TEXT      scan, mux, audio, check, rsgain, loudness: only process files whose name contains TEXT (nothing is deleted)
     --force          scan, mux: convert again even if the output exists
                      rsgain: scan all files again, even if already tagged
+                     download: download again even if the video exists
     --no-remove      scan, mux: keep files whose source is gone
+    --quality HEIGHT download: at most this height, e.g., 720 (default: the highest available)
+    --downloads DIR  download: where to put the files (default: downloads)
     --loudness LUFS  mux, audio: loudness of the output audio, closer to 0 is louder (default: -9)
     --no-limiter     mux, audio: do not lower short peaks, many songs then stay quieter
     --no-gain        scan, mux: do not adjust volume, rsgain is not needed
-    --video DIR      scan, mux, check, delete: source dir (default: youtube)
+    --video DIR      download, scan, mux, check, delete: source dir (default: youtube)
     --out DIR        scan, mux, audio, check, delete: output dir (default: audi)
     --audio DIR      scan, mux, audio, check, delete, rsgain: audio dir (default: raw_audio)
 
