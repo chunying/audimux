@@ -1,0 +1,11 @@
+.DS_store
+.smb*
+.sync.*
+*.aac
+*.m4a
+*.mkv
+*.mp3
+*.mp4
+*.opus
+*.webm
+replaygain.csv
